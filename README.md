@@ -414,3 +414,219 @@ Truy vấn này dành cho **một máy chủ**, như trong bài.
 
 - CPU là **Counter** nên dùng `rate()`, rồi chia `idle` cho tổng mọi mode. RAM là **Gauge** nên đọc trực tiếp.
 - Chọn **Unit** theo đơn vị của dữ liệu gốc (bytes), Grafana sẽ tự đổi sang MB hoặc GB.
+
+---
+
+# Bài 3: Import Template JVM (Micrometer) - ID 4701
+
+## 1. Số liệu JVM lấy từ đâu?
+
+Không cần service riêng để đo JVM. **App Spring Boot tự cung cấp số liệu**:
+
+```
+JVM → Micrometer → /actuator/prometheus → Prometheus → Grafana (dashboard 4701)
+```
+
+| File | Thay đổi |
+|---|---|
+| [build.gradle](build.gradle) | Thêm `webmvc`, `actuator` và `micrometer-registry-prometheus` |
+| [application.yaml](src/main/resources/application.yaml) | Mở endpoint `health`, `prometheus` và thêm tag `application` |
+| [HelloController.java](src/main/java/org/example/md05_session14_homework/HelloController.java) | API `/api/hello` để tạo số liệu HTTP |
+| [Dockerfile](Dockerfile), [.dockerignore](.dockerignore) | Đóng gói app thành image |
+| [docker-compose.yml](docker-compose.yml) | Thêm service `spring-app`, chỉ mở cổng 8080 tại `127.0.0.1` |
+| [prometheus/prometheus.yml](prometheus/prometheus.yml) | Thêm job `spring-app`, `metrics_path: '/actuator/prometheus'` |
+
+## 2. Chạy và kiểm tra
+
+```bash
+docker compose up -d --build
+docker compose restart prometheus   # để Prometheus đọc lại prometheus.yml
+```
+
+1. http://localhost:8080/actuator/prometheus phải có các dòng `jvm_...`.
+2. http://localhost:9090/targets: job `spring-app` phải **UP**.
+3. Gọi http://localhost:8080/api/hello nhiều lần để có số liệu HTTP.
+
+## 3. Import dashboard bằng ID 4701
+
+1. Tìm template trên trang Grafana Dashboards:
+   [JVM (Micrometer)](https://grafana.com/grafana/dashboards/4701), ID là **4701**.
+2. Trong Grafana, vào **Dashboards → New → Import** (hoặc mở http://localhost:3000/dashboard/import).
+3. Nhập **`4701`** vào ô ID hoặc URL rồi bấm **Load**. Grafana cần kết nối được Internet.
+4. Chọn data source **prometheus** rồi bấm **Import**.
+5. Trên dashboard, chọn **Application** = `MD05_Session14_Homework` và **Instance** = `spring-app:8080`.
+
+Nếu Grafana không có Internet, tải file JSON từ trang của template rồi dùng **Upload dashboard JSON file**.
+
+Template có sẵn cả 5 thông số đề yêu cầu (số liệu đo khi test tải ở mục 6):
+
+| Thông số | Panel | Giá trị đo được |
+|---|---|---|
+| Heap Memory | JVM Heap | 56.1 MiB |
+| Non-Heap | JVM Non-Heap | 60.7 MiB |
+| Garbage Collection time | GC Pressure, Pause Durations | Trung bình 2.76 ms mỗi lần dừng |
+| Thread count | Threads | 22 thread |
+| HTTP request latency | Duration | Trung bình 0.136 ms |
+
+## 4. Bẫy: biến `application` trống
+
+**Đáp án:** thiếu dòng `application: ${spring.application.name}` trong `management.metrics.tags`:
+
+```yaml
+spring:
+  application:
+    name: MD05_Session14_Homework
+
+management:
+  metrics:
+    tags:
+      application: ${spring.application.name}
+```
+
+(Project dùng `application.yaml`, tương đương `application.yml`.)
+
+### Nguyên nhân
+
+- Biến **Application** lấy giá trị bằng `label_values(application)`, tức là các giá trị của **nhãn**
+  `application` trong Prometheus. Metric không có nhãn này thì danh sách trống.
+- Các truy vấn của dashboard đều lọc theo `application="$application"`.
+- Chỉ khai báo `spring.application.name` là **chưa đủ**: khi test, metric vẫn không có nhãn.
+  `management.metrics.tags` mới gắn nhãn vào các metric của Micrometer.
+
+| | Thiếu tag | Đã có tag |
+|---|---|---|
+| Metric | `jvm_memory_used_bytes{area="heap",...}` | `jvm_memory_used_bytes{application="MD05_Session14_Homework",area="heap",...}` |
+| `/api/v1/label/application/values` | `"data":[]` | `"data":["MD05_Session14_Homework"]` |
+| Ô Application | Trống | `MD05_Session14_Homework` |
+
+### Cách sửa
+
+Thêm tag, sau đó **build lại image** vì file YAML nằm trong file `.jar`.
+Lệnh `docker compose restart` không áp dụng thay đổi này:
+
+```bash
+docker compose up -d --build spring-app
+```
+
+Chờ khoảng 1 phút rồi tải lại trang dashboard để Grafana cập nhật danh sách Application.
+
+**Thiếu tag: ô Application trống**
+
+![Dashboard 4701 khi thiếu tag, ô Application trống](docs/images/bai3-thieu-tag-application.png)
+
+**Đã có tag: ô Application hiện tên app**
+
+![Dashboard 4701 khi đã có tag, ô Application hiện tên app](docs/images/bai3-da-co-tag-application.png)
+
+### Vì sao ô Application trống mà nhiều biểu đồ vẫn có số liệu?
+
+Khi test trên **Grafana 12.1.1**, ô Application trống nhưng phần lớn panel **không báo "No data"** như đề mô tả:
+
+- Biến trống nên điều kiện lọc là `application=""`.
+- Trong PromQL, `application=""` **khớp cả metric không có nhãn `application`**, nên truy vấn vẫn có kết quả.
+
+Nếu biến mang một giá trị không khớp với metric nào, panel sẽ báo **No data**. Dù panel có hiện số liệu hay không,
+vẫn phải thêm tag: thiếu nó thì **không thể chọn app theo tên**, và các app chưa có tag đều bị gom vào
+cùng một nhóm không tên.
+
+### Panel "No data" không phải do thiếu tag
+
+Sau khi thêm tag, 3 panel sau vẫn trống khi test:
+
+| Panel | Nguyên nhân |
+|---|---|
+| **Errors** | Chưa có request nào trả về lỗi 5xx |
+| **Utilisation** | App chưa có metric `tomcat_threads_*`. Có thể bật bằng `server.tomcat.mbeanregistry.enabled: true` (chưa thử trong bài) |
+| **JVM Process Memory** | App chưa có metric `process_memory_*`, cần thêm thư viện ngoài |
+
+## 5. Ba biểu đồ quan trọng nhất
+
+### 5.1. JVM Heap
+
+Heap là vùng nhớ chứa **các object** do ứng dụng tạo ra và được GC dọn dẹp.
+
+| Đường | Ý nghĩa |
+|---|---|
+| `used` | Bộ nhớ đang dùng, gồm cả object không còn cần nhưng **chưa được GC dọn** |
+| `committed` | Bộ nhớ JVM được đảm bảo có để dùng |
+| `max` | Giới hạn tối đa của Heap |
+
+- **Bình thường:** `used` tăng dần rồi giảm sau GC, tạo thành hình **răng cưa**.
+- **Đáng lo:** **mức thấp nhất sau GC cứ tăng dần** trong thời gian dài. Đây là dấu hiệu có thể bị
+  **rò rỉ bộ nhớ (memory leak)**. Nếu không còn đủ Heap, app có thể gặp `OutOfMemoryError: Java heap space`.
+- Không nên kết luận chỉ từ một thời điểm `used` cao, vì có thể GC chưa chạy.
+- Trên biểu đồ của bài, `used` (56.1 MiB) nhỏ hơn nhiều so với `max` (5.82 GiB) nên gần như nằm sát trục.
+  Hình răng cưa dễ thấy hơn ở panel **G1 Eden Space**.
+
+**Non-Heap** (Metaspace, code cache...) chủ yếu chứa thông tin về class và mã máy do JIT biên dịch.
+Nếu Metaspace tăng liên tục, có thể class được nạp nhưng không được giải phóng.
+
+### 5.2. Garbage Collection: GC Pressure và Pause Durations
+
+GC dọn object không còn được dùng. Trong khoảng dừng **Stop-The-World**, **các thread của ứng dụng phải tạm dừng**,
+nên request đang xử lý cũng bị chậm.
+
+| Panel | Cho biết |
+|---|---|
+| **GC Pressure** | Ước tính phần năng lực CPU liên quan đến thời gian dừng GC (thời gian dừng chia cho số core). Đây không phải toàn bộ CPU mà GC sử dụng |
+| **Pause Durations** | Thời gian dừng trung bình (`avg`) và dài nhất gần đây (`max`) |
+| **Collections** | Số lần GC mỗi giây |
+
+- **Bình thường:** các lần dừng ngắn và thời gian dừng ổn định.
+- **Đáng lo:** GC chạy ngày càng nhiều, dừng lâu hơn, hoặc **Heap giảm rất ít sau GC**. App có thể đang thiếu Heap,
+  rò rỉ bộ nhớ hoặc tạo quá nhiều object.
+- **Kết quả test:** có 30 lần GC, đều là **minor GC**. Trung bình mỗi lần dừng **2.76 ms**, nên GC chưa phải vấn đề ở mức tải này.
+
+### 5.3. HTTP Duration
+
+Biểu đồ này cho biết **thời gian xử lý request ở phía server**, nên gần nhất với trải nghiệm của người dùng.
+Nó chưa gồm thời gian truyền qua mạng đến người dùng, và **không tính request lỗi 5xx**.
+
+| Đường | Ý nghĩa |
+|---|---|
+| `HTTP - AVG` | Thời gian xử lý trung bình trong 1 phút gần nhất |
+| `HTTP - MAX` | Request chậm nhất trong khoảng thời gian gần đây |
+
+- **Không nên chỉ nhìn AVG:** một số ít request rất chậm có thể bị che lấp bởi nhiều request nhanh.
+  Khi test, `MAX` có lúc khoảng **108 ms** dù `AVG` cuối cùng chỉ **0.136 ms**.
+- `MAX` chỉ cho biết request chậm nhất, **không cho biết có bao nhiêu request bị chậm**.
+  Muốn biết rõ hơn, cần xem phân vị như p95, p99 (phải bật histogram).
+- Nếu Duration và GC pause **tăng cùng lúc**, GC có thể là nguyên nhân. Nếu chỉ Duration tăng,
+  cần kiểm tra thêm database, API bên ngoài hoặc thread.
+
+### Đọc 3 biểu đồ cùng nhau
+
+| Heap sau GC | GC | Duration | Hướng kiểm tra |
+|---|---|---|---|
+| Ổn định | Ngắn, ổn định | Thấp | Chưa thấy dấu hiệu bất thường |
+| **Tăng dần** | **Nhiều hoặc lâu hơn** | **Tăng** | Rò rỉ bộ nhớ hoặc thiếu Heap, kiểm tra heap dump |
+| Ổn định | Ngắn, ổn định | **Tăng** | Database, API bên ngoài, thread |
+
+## 6. Kết quả kiểm chứng
+
+Môi trường test: Grafana 12.1.1, Prometheus 3.5.0, Spring Boot chạy bằng Java 17, Docker Desktop.
+Code trong repo được chạy trong một stack Docker Compose riêng, theo 2 bước: **thiếu tag**, sau đó **thêm tag và build lại**.
+
+| Kiểm tra | Kết quả |
+|---|---|
+| Target `spring-app` | `up = 1` |
+| Grafana tải template 4701 từ grafana.com theo ID (qua API) | Thành công, `JVM (Micrometer)` revision 10 |
+| Import template vào Grafana (qua API) | Thành công |
+| Thiếu tag | Ô Application trống, Prometheus trả về `"data":[]` |
+| Đã thêm tag | Ô Application hiện `MD05_Session14_Homework` |
+| Tạo tải trong 200 giây (sau khi thêm tag) | 117693 request, có 30 lần GC |
+
+Kiểm thử tải chỉ để tạo số liệu cho biểu đồ, không phải để đánh giá hiệu năng của app.
+Ảnh được chụp tự động bằng Microsoft Edge (chế độ headless). Grafana trong stack test cho xem mà không cần đăng nhập
+nên ảnh có nút **Sign in**.
+
+**Toàn bộ dashboard, gồm Heap, GC và HTTP Duration:**
+
+![Toàn bộ dashboard JVM Micrometer 4701](docs/images/bai3-dashboard-day-du.png)
+
+## 7. Kết luận
+
+- Dashboard 4701 có sẵn cả 5 thông số cần theo dõi, không cần tự vẽ từng biểu đồ.
+- Template chỉ dùng tốt khi metric có **đúng nhãn** mà nó cần. Trước khi import, nên xem **Variables** của template.
+- Ô Application trống do thiếu `management.metrics.tags.application: ${spring.application.name}`.
+  Sau khi thêm, phải **build lại image**.

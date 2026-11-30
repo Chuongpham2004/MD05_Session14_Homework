@@ -1,3 +1,13 @@
 spring:
   application:
     name: MD05_Session14_Homework
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, prometheus
+  metrics:
+    tags:
+      # Gan nhan application cho metric -> bien "application" cua dashboard 4701 co gia tri
+      application: ${spring.application.name}

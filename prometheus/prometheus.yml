@@ -11,3 +11,9 @@ scrape_configs:
   - job_name: 'node'
     static_configs:
       - targets: ['node-exporter:9100']   # ten service trong docker-compose
+
+  # JVM cua app Spring Boot (Bai 3)
+  - job_name: 'spring-app'
+    metrics_path: '/actuator/prometheus'   # mac dinh la /metrics nen phai khai bao
+    static_configs:
+      - targets: ['spring-app:8080']

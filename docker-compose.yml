@@ -1,4 +1,4 @@
-# Bai 1, 2: Grafana + Prometheus + Node Exporter, dung chung network mac dinh cua Docker Compose
+# Bai 1, 2, 3: Grafana + Prometheus + Node Exporter + Spring Boot, dung chung network mac dinh cua Docker Compose
 services:
   # ===== 1. Prometheus: thu thap va luu tru metrics =====
   prometheus:                       # ten service = hostname trong mang noi bo
@@ -40,6 +40,13 @@ services:
       - '--path.rootfs=/rootfs'
     expose:
       - "9100"                      # chi dung trong mang noi bo, khong publish ra ngoai
+
+  # ===== 4. App Spring Boot: tu cung cap metrics JVM qua Actuator (Bai 3) =====
+  spring-app:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"       # chi may Host goi duoc, khong mo ra Internet
 
 volumes:
   prometheus-data:
