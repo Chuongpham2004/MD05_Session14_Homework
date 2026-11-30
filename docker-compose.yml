@@ -1,0 +1,30 @@
+# Bai 1: Grafana + Prometheus, dung chung network mac dinh cua Docker Compose
+services:
+  # ===== 1. Prometheus: thu thap va luu tru metrics =====
+  prometheus:                       # ten service = hostname trong mang noi bo
+    image: prom/prometheus:v3.5.0
+    restart: unless-stopped
+    ports:
+      - "9090:9090"                 # de trinh duyet tren may Host xem duoc
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+
+  # ===== 2. Grafana: ve dashboard tu du lieu cua Prometheus =====
+  grafana:
+    image: grafana/grafana-oss:12.1.1
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      # Chi dung admin/admin cho bai tap, production phai doi mat khau
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - grafana-data:/var/lib/grafana   # giu lai data source, dashboard khi tao lai container
+    depends_on:
+      - prometheus
+
+volumes:
+  prometheus-data:
+  grafana-data:
