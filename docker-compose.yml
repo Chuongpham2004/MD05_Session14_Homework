@@ -1,4 +1,4 @@
-# Bai 1, 2, 3: Grafana + Prometheus + Node Exporter + Spring Boot, dung chung network mac dinh cua Docker Compose
+# Bai 1 -> 4: Grafana + Prometheus + Node Exporter + Spring Boot, dung chung network mac dinh cua Docker Compose
 services:
   # ===== 1. Prometheus: thu thap va luu tru metrics =====
   prometheus:                       # ten service = hostname trong mang noi bo
@@ -47,6 +47,35 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:8080:8080"       # chi may Host goi duoc, khong mo ra Internet
+
+  # ===== 5. Ba server MO PHONG cho Bai 4 =====
+  # Moi container doc 1 file meminfo rieng, vi neu doc /proc that thi ca 3 se co cung so RAM.
+  # Khi trien khai that: cai Node Exporter tren tung server, KHONG dung file mo phong.
+  app-server-1: &simulated-server
+    image: prom/node-exporter:v1.9.1
+    hostname: app-server-1
+    restart: unless-stopped
+    volumes:
+      - ./bai4-servers/app-server-1:/simulated-proc:ro
+    command:
+      - '--path.procfs=/simulated-proc'
+      - '--collector.disable-defaults'
+      - '--collector.meminfo'         # node_memory_*
+      - '--collector.uname'           # node_uname_info, dung de lay danh sach server
+    expose:
+      - "9100"
+
+  db-server-1:
+    <<: *simulated-server
+    hostname: db-server-1
+    volumes:
+      - ./bai4-servers/db-server-1:/simulated-proc:ro
+
+  cache-server-1:
+    <<: *simulated-server
+    hostname: cache-server-1
+    volumes:
+      - ./bai4-servers/cache-server-1:/simulated-proc:ro
 
 volumes:
   prometheus-data:

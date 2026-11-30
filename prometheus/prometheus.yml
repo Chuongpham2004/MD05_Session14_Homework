@@ -17,3 +17,11 @@ scrape_configs:
     metrics_path: '/actuator/prometheus'   # mac dinh la /metrics nen phai khai bao
     static_configs:
       - targets: ['spring-app:8080']
+
+  # 3 server cua Bai 4 (tach job rieng de khong anh huong dashboard Bai 2)
+  - job_name: 'servers'
+    static_configs:
+      - targets:
+          - 'app-server-1:9100'
+          - 'db-server-1:9100'
+          - 'cache-server-1:9100'

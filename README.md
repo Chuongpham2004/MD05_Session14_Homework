@@ -677,3 +677,208 @@ Chọn **Last 5 minutes**, gọi `/api/hello` nhiều lần rồi bấm **Refres
 - Ô Application trống do thiếu `management.metrics.tags.application: ${spring.application.name}`.
   Sau khi thêm, phải **build lại image**.
 - "No data" có nhiều nguyên nhân. Nếu ô Application đã có tên app, hãy kiểm tra **khoảng thời gian** trước.
+
+---
+
+# Bài 4: Bảng điều khiển động (Variables)
+
+## 1. Ý tưởng
+
+Thay 3 dashboard riêng bằng **1 dashboard có menu chọn server**. Khi chọn một server, Grafana thay
+`$instance` trong các truy vấn bằng server đó rồi chạy lại:
+
+```
+Chọn db-server-1:9100  →  $instance = db-server-1:9100
+                       →  node_memory_MemFree_bytes{instance="db-server-1:9100"}
+```
+
+## 2. Chuẩn bị 3 server
+
+[docker-compose.yml](docker-compose.yml) có thêm 3 container Node Exporter: `app-server-1`, `db-server-1`
+và `cache-server-1`. [prometheus/prometheus.yml](prometheus/prometheus.yml) có thêm job:
+
+```yaml
+  - job_name: 'servers'
+    static_configs:
+      - targets:
+          - 'app-server-1:9100'
+          - 'db-server-1:9100'
+          - 'cache-server-1:9100'
+```
+
+Prometheus tự lấy địa chỉ target làm nhãn `instance`, ví dụ `instance="app-server-1:9100"`.
+Job `servers` được tách khỏi job `node` để không ảnh hưởng đến dashboard Bài 2.
+
+> **Đây là số liệu RAM mô phỏng.** Nếu 3 Node Exporter trên cùng một máy đều đọc `/proc` thật, chúng sẽ báo
+> số RAM gần như giống nhau. Vì vậy, mỗi container đọc một file `meminfo` riêng trong
+> [bai4-servers/](bai4-servers/), nên đường RAM nằm ngang. Các container này chỉ bật collector `meminfo` và `uname`.
+>
+> Khi triển khai thật, cài Node Exporter **trên từng server** (không dùng file mô phỏng), đổi target thành
+> địa chỉ của server và chỉ cho phép máy chạy Prometheus truy cập cổng 9100.
+
+```bash
+docker compose up -d
+docker compose restart prometheus   # để Prometheus đọc lại prometheus.yml
+```
+
+Mở http://localhost:9090/targets, cả 3 target của job `servers` phải **UP**.
+
+## 3. Tạo biến `instance` loại Query
+
+1. Mở dashboard, bấm **Edit → Settings → Variables**. Với dashboard mới, bấm **Add variable**.
+   Nếu đã có biến khác, bấm **New variable**.
+2. **Select variable type:** chọn **Query**.
+3. Phần **General**:
+   - **Name:** `instance` (không có dấu `$`)
+   - **Label:** `Server` (tên hiện trên dashboard)
+4. Phần **Query options**:
+   - **Data source:** `prometheus`
+   - **Query type:** `Label values`
+   - **Label:** `instance`
+   - **Metric:** `node_uname_info`
+   - **Label filters:** `job` `=` `servers`
+5. **Sort:** chọn sắp xếp theo bảng chữ cái tăng dần.
+6. **Refresh:** **On time range change**, để cập nhật danh sách khi mở dashboard hoặc đổi khoảng thời gian.
+7. Tắt **Multi-value** và **Include All option**, vì mỗi lần chỉ xem một server.
+8. Phần **Preview of values** phải có đủ 3 server. Quay lại dashboard rồi bấm **Save dashboard**.
+
+Tên và vị trí các mục có thể hơi khác tùy phiên bản Grafana.
+
+**Cách nhanh:** vào **Dashboards → New → Import**, tải lên file
+[dashboards/bai4-dynamic-servers.json](dashboards/bai4-dynamic-servers.json) rồi chọn data source `prometheus`.
+Dashboard này đã có sẵn biến và 2 biểu đồ RAM.
+
+## 4. Truy vấn lấy danh sách server
+
+**Đáp án:**
+
+```
+label_values(node_uname_info, instance)
+```
+
+- `node_uname_info` là metric do **Node Exporter** cung cấp, nên danh sách không có app Spring Boot
+  hoặc chính Prometheus. `label_values(up, instance)` thì có cả những target này.
+- `instance` là nhãn cần lấy giá trị.
+- `label_values()` là hàm của **Grafana**, chỉ dùng cho biến. Đây **không phải hàm PromQL**, nên không chạy được
+  trên giao diện Prometheus.
+
+**Truy vấn dùng trong bài:**
+
+```
+label_values(node_uname_info{job="servers"}, instance)
+```
+
+Stack vẫn có Node Exporter của Bài 2, nên cần lọc theo job để menu chỉ có 3 server của đề:
+
+| Phạm vi | Danh sách server |
+|---|---|
+| Không lọc job | `app-server-1:9100`, `cache-server-1:9100`, `db-server-1:9100`, **`node-exporter:9100`** |
+| Lọc `job="servers"` | `app-server-1:9100`, `cache-server-1:9100`, `db-server-1:9100` |
+
+### Danh sách có chỉ gồm server đang chạy không?
+
+**Không hoàn toàn.** Với **On time range change**, `label_values()` lấy các server **có dữ liệu trong khoảng
+thời gian đang xem**, kể cả server vừa dừng. Kết quả khi tắt `cache-server-1` (khoảng xem 5 phút):
+
+| Truy vấn | Có `cache-server-1:9100` không? |
+|---|---|
+| Danh sách nhãn `instance` của `node_uname_info{job="servers"}` | **Có**, vì vẫn còn dữ liệu cũ |
+| `up{job="servers"} == 1` | **Không** |
+
+Giữ server vừa dừng trong menu cũng có ích, vì vẫn xem lại được số liệu trước khi server gặp sự cố.
+Nếu bắt buộc chỉ hiện target mà Prometheus **scrape thành công ở lần gần nhất**, có thể dùng cách sau
+(chưa thử trên giao diện Grafana):
+
+- **Query type:** `Query result`
+- **Query:** `up{job="servers"} == 1`
+- **Regex:** `/instance="([^"]+)"/`
+
+## 5. Bẫy: thay giá trị viết cứng bằng biến
+
+**Trước**, chỉ xem được một server:
+
+```promql
+node_memory_MemFree_bytes{instance="192.168.1.10:9100"}
+```
+
+**Sau**, thay đổi theo server được chọn:
+
+```promql
+node_memory_MemFree_bytes{instance="$instance"}
+```
+
+Cập nhật biểu đồ RAM:
+
+1. Ở panel RAM, bấm **⋮ → Edit** rồi chọn chế độ **Code**.
+2. Thay truy vấn cũ bằng truy vấn có `$instance`.
+3. Đặt **Title** là `RAM còn trống - $instance`, để biết biểu đồ đang hiện server nào.
+4. Giữ **Unit** là **Data → bytes(SI)** như Bài 2.
+5. Bấm **Run queries**, quay lại dashboard, thử đổi server rồi bấm **Save dashboard**.
+
+### Lỗi thường gặp
+
+| Cách viết | Vấn đề |
+|---|---|
+| `{instance=$instance}` | Thiếu dấu nháy kép nên **sai cú pháp PromQL** |
+| `{instance="instance"}` | Thiếu dấu `$` nên tìm server có tên là `instance` |
+| `{instance="$instance:9100"}` | Giá trị của biến **đã có cổng**, nên thành `db-server-1:9100:9100` |
+| `{instance="$Instance"}` | Tên biến **phân biệt chữ hoa, chữ thường** |
+
+`$instance` và `${instance}` đều dùng được. Nên dùng `${instance}` khi có chữ viết liền sau tên biến.
+
+### Nếu muốn chọn nhiều server
+
+Khi bật **Multi-value** hoặc **Include All option**, phải dùng **`=~`** (khớp theo biểu thức chính quy):
+
+```promql
+node_memory_MemFree_bytes{instance=~"$instance"}
+```
+
+Khi chọn nhiều server, Grafana nối các giá trị bằng dấu `|`. Thử với chuỗi có dạng tương tự trên Prometheus:
+
+| Điều kiện lọc | Kết quả |
+|---|---|
+| `instance="(app-server-1:9100\|db-server-1:9100)"` | **Không có dữ liệu**, vì `=` tìm đúng nguyên chuỗi này |
+| `instance=~"(app-server-1:9100\|db-server-1:9100)"` | Có dữ liệu của **cả 2 server** |
+
+(Dấu `\` trong bảng chỉ để hiển thị ký tự `|`, không phải một phần của truy vấn.)
+
+Bài này chỉ chọn một server mỗi lần nên dùng `=`.
+
+## 6. Kết quả kiểm chứng
+
+Stack được chạy trong một project Docker Compose riêng, với Grafana 12.1.1 và Prometheus 3.5.0.
+Dashboard được import qua API. Cả 3 target của job `servers` đều có `up = 1` trước khi thử tắt server.
+
+| Server được chọn | `MemFree` (mô phỏng) | Hiển thị trên dashboard |
+|---|---|---|
+| `app-server-1:9100` | 1228800000 bytes | **1.23 GB** |
+| `db-server-1:9100` | 614400000 bytes | **614.40 MB** |
+| `cache-server-1:9100` | 307200000 bytes | **307.20 MB** |
+
+Khi đổi server, **tiêu đề, biểu đồ và số RAM** đều thay đổi trong cùng một dashboard.
+Với Unit `bytes(SI)`, Grafana tự chọn MB hoặc GB như ở Bài 2.
+
+Ảnh được chụp tự động bằng Microsoft Edge (chế độ headless). Mỗi server được chọn qua tham số URL
+`var-instance`, ví dụ `?var-instance=db-server-1:9100`. Grafana trong stack test cho xem mà không cần đăng nhập
+nên ảnh có nút **Sign in**.
+
+**Chọn `app-server-1`:**
+
+![RAM còn trống của app-server-1](docs/images/bai4-app-server-1.png)
+
+**Chọn `db-server-1`:**
+
+![RAM còn trống của db-server-1](docs/images/bai4-db-server-1.png)
+
+**Chọn `cache-server-1`:**
+
+![RAM còn trống của cache-server-1](docs/images/bai4-cache-server-1.png)
+
+## 7. Kết luận
+
+- Biến `instance` loại **Query** lấy danh sách server bằng `label_values(node_uname_info, instance)`.
+- Thay địa chỉ viết cứng bằng `{instance="$instance"}` để dùng **1 dashboard cho nhiều server**.
+- Chọn một server thì dùng `=`, chọn nhiều server thì phải dùng `=~`.
+- Khi thêm server, chỉ cần thêm target vào job `servers` và cho Prometheus đọc lại cấu hình.
+  Sau khi Prometheus lấy được dữ liệu, tải lại dashboard để cập nhật menu, không cần tạo dashboard mới.
