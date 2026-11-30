@@ -343,7 +343,74 @@ Dashboard đã được import vào Grafana 12.1.1 qua API. Truy vấn của c�
 
 API trả về số bytes gốc. Các giá trị hiển thị ở mục 5 được tính theo quy tắc đổi đơn vị của Grafana.
 
-## 9. Kết luận
+## 9. Triển khai và kết quả trên VPS thật
+
+### Triển khai an toàn
+
+Grafana và Prometheus **không được mở trực tiếp ra Internet**. Trên VPS, hai cổng chỉ được mở tại
+`127.0.0.1`:
+
+```bash
+sed -i 's/"9090:9090"/"127.0.0.1:9090:9090"/; s/"3000:3000"/"127.0.0.1:3000:3000"/' docker-compose.yml
+docker compose up -d
+```
+
+Từ máy cá nhân, truy cập qua SSH tunnel (thay `user` và `IP_VPS`):
+
+```bash
+ssh -N -L 13000:127.0.0.1:3000 -L 19090:127.0.0.1:9090 user@IP_VPS
+```
+
+- Grafana của VPS: http://localhost:13000
+- Prometheus của VPS: http://localhost:19090
+- Data source trong Grafana vẫn là `http://prometheus:9090`. Cổng `19090` chỉ dành cho máy cá nhân.
+
+Khi thử truy cập thẳng cổng 3000 và 9090 qua IP của VPS từ máy cá nhân, cả hai đều timeout.
+
+### Dashboard
+
+![Dashboard sức khỏe VPS với biểu đồ CPU và RAM còn trống](docs/images/bai2-dashboard-vps.png)
+
+Số liệu lấy từ Prometheus của VPS tại một thời điểm trước khi chụp ảnh:
+
+| Chỉ số | Giá trị |
+|---|---|
+| Số core CPU | 1 |
+| CPU đang sử dụng | 4.25% |
+| Tổng RAM | 996679680 bytes (996.68 MB) |
+| `MemFree` | 72421376 bytes (72.42 MB) |
+| `MemAvailable` | 390242304 bytes (390.24 MB, khoảng 39% tổng RAM) |
+
+- **Unit:** vẫn dùng `bytes(SI)` và giữ nguyên truy vấn, panel RAM trên VPS hiện **72.47 MB**, còn giá trị
+  đo trên máy cá nhân được đổi thành GB (6.04 GB). Grafana tự chọn MB hoặc GB theo độ lớn.
+- **RAM:** `MemFree` chỉ còn khoảng 72 MB nhưng `MemAvailable` vẫn còn khoảng 390 MB. Nếu chỉ nhìn
+  `MemFree` thì dễ kết luận nhầm là VPS sắp hết RAM. Cần theo dõi thêm theo thời gian trước khi nâng cấp.
+
+### Vì sao CPU gần 100% lúc đầu?
+
+Prometheus khởi động lúc 16:16:32. Khoảng 30 giây sau, tỷ lệ thời gian CPU theo từng `mode` là:
+
+| Thời điểm | `idle` | `iowait` | `user` | `system` | `steal` |
+|---|---|---|---|---|---|
+| 16:17:02 | 0.0% | **60.1%** | 26.2% | 9.1% | 3.6% |
+| 16:18:02 | 92.7% | 2.8% | 2.9% | 1.3% | 0.2% |
+
+Phần lớn mức tăng là **`iowait`** (CPU rảnh trong lúc chờ đọc/ghi đĩa), trùng với lúc stack khởi động.
+Công thức trong bài tính mọi thời gian không phải `idle`, nên gồm cả `iowait`. Vì vậy,
+CPU gần 100% ở đây **không có nghĩa là ứng dụng dùng hết CPU để tính toán**. Khoảng một phút sau,
+mức sử dụng giảm còn khoảng 7%, rồi chủ yếu dao động quanh 4-10%.
+
+Để xem CPU đang dùng vào việc gì, tách theo `mode`:
+
+```promql
+100 * sum by (mode) (rate(node_cpu_seconds_total{job="node"}[$__rate_interval]))
+  / ignoring(mode) group_left
+sum(rate(node_cpu_seconds_total{job="node"}[$__rate_interval]))
+```
+
+Truy vấn này dành cho **một máy chủ**, như trong bài.
+
+## 10. Kết luận
 
 - CPU là **Counter** nên dùng `rate()`, rồi chia `idle` cho tổng mọi mode. RAM là **Gauge** nên đọc trực tiếp.
 - Chọn **Unit** theo đơn vị của dữ liệu gốc (bytes), Grafana sẽ tự đổi sang MB hoặc GB.
