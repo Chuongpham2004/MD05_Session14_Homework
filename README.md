@@ -160,6 +160,10 @@ tự scrape chính nó, nên `localhost` trỏ đúng về container Prometheus.
 
 ### Kiểm tra trên giao diện Grafana
 
+Data source `prometheus` dùng URL `http://prometheus:9090`:
+
+![Data source prometheus dùng URL http://prometheus:9090](docs/images/bai1-data-source-url.png)
+
 Vào **Explore**, chọn data source `prometheus` và chạy truy vấn `up`:
 
 ![Truy vấn up trong Grafana Explore](docs/images/bai1-explore-query-up.png)
