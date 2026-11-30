@@ -1,4 +1,4 @@
-# Bai 1: Grafana + Prometheus, dung chung network mac dinh cua Docker Compose
+# Bai 1, 2: Grafana + Prometheus + Node Exporter, dung chung network mac dinh cua Docker Compose
 services:
   # ===== 1. Prometheus: thu thap va luu tru metrics =====
   prometheus:                       # ten service = hostname trong mang noi bo
@@ -24,6 +24,22 @@ services:
       - grafana-data:/var/lib/grafana   # giu lai data source, dashboard khi tao lai container
     depends_on:
       - prometheus
+
+  # ===== 3. Node Exporter: cung cap metrics CPU, RAM... cua may chu (Bai 2) =====
+  node-exporter:
+    image: prom/node-exporter:v1.9.1
+    restart: unless-stopped
+    pid: host
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--path.rootfs=/rootfs'
+    expose:
+      - "9100"                      # chi dung trong mang noi bo, khong publish ra ngoai
 
 volumes:
   prometheus-data:

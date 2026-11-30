@@ -2,7 +2,7 @@
 
 ## 1. Cấu hình Docker Compose
 
-Hệ thống có 2 service trong [docker-compose.yml](docker-compose.yml):
+Bài 1 dùng 2 service trong [docker-compose.yml](docker-compose.yml) (Bài 2 thêm `node-exporter`):
 
 | Service | Image | Cổng | Vai trò |
 |---|---|---|---|
@@ -185,3 +185,165 @@ docker compose exec grafana getent hosts prometheus
 
 - `localhost` luôn là **nơi gửi request**. Ở đây nơi gửi là container Grafana, nên `localhost:9090` sai.
 - Các container chung network gọi nhau bằng **tên service + cổng của container**: `http://prometheus:9090`.
+
+---
+
+# Bài 2: Vẽ biểu đồ sức khỏe VPS
+
+## 1. Chuẩn bị dữ liệu
+
+Các metric `node_*` do **Node Exporter** cung cấp, nên cần thêm:
+
+- Service `node-exporter` trong [docker-compose.yml](docker-compose.yml). Cổng 9100 chỉ dùng trong
+  mạng nội bộ, không publish ra ngoài.
+- Job `node` trong [prometheus/prometheus.yml](prometheus/prometheus.yml), target là `node-exporter:9100`.
+
+```bash
+docker compose up -d
+docker compose restart prometheus   # để Prometheus đọc lại prometheus.yml
+```
+
+Mở http://localhost:9090/targets, job `node` phải ở trạng thái **UP**. Chờ khoảng 1 phút để có đủ
+dữ liệu tính CPU.
+
+> Khi chạy bằng Docker Desktop trên Windows, Node Exporter đo **máy ảo Linux (WSL2)** của Docker,
+> không đo trực tiếp Windows. Số liệu có thể khác Task Manager. Trên VPS Linux, nó đo chính VPS đó.
+
+## 2. Tạo Dashboard mới
+
+1. Vào **Dashboards → New → New dashboard**.
+2. Bấm **Add visualization**, chọn data source `prometheus`.
+3. Tạo 2 panel theo mục 3 và 4. Ở ô truy vấn, chọn chế độ **Code** để dán PromQL.
+4. Bấm **Save dashboard**, đặt tên `Bài 2 - Sức khỏe VPS`.
+
+**Cách nhanh:** vào **Dashboards → New → Import**, tải lên file
+[dashboards/bai2-vps-health.json](dashboards/bai2-vps-health.json), chọn data source `prometheus`
+rồi bấm **Import**.
+
+## 3. Panel 1: CPU đang sử dụng (Time series)
+
+```promql
+100 * (1 -
+  sum by (instance) (rate(node_cpu_seconds_total{job="node", mode="idle"}[$__rate_interval]))
+  /
+  sum by (instance) (rate(node_cpu_seconds_total{job="node"}[$__rate_interval]))
+)
+```
+
+| Thành phần | Ý nghĩa |
+|---|---|
+| `node_cpu_seconds_total` | **Counter**: tổng số giây CPU ở từng `mode` (`idle`, `user`, `system`...), tính riêng từng core |
+| `rate(...)` | Tốc độ tăng mỗi giây. Counter chỉ tăng dần nên phải dùng `rate()` mới biết mức sử dụng gần đây |
+| `sum by (instance)` | Cộng tất cả các core của từng máy chủ |
+| `idle / tổng mọi mode` | Tỷ lệ thời gian CPU rảnh |
+| `100 * (1 - ...)` | Phần trăm thời gian CPU không rảnh. Cách tính này gồm cả `iowait` và `steal` |
+| `$__rate_interval` | Biến của **Grafana**, tự chọn khoảng thời gian phù hợp. Khi chạy trên giao diện Prometheus, thay bằng `1m` |
+
+Chỉnh ở thanh bên phải:
+
+1. Chọn loại biểu đồ **Time series**.
+2. **Panel options → Title**: `CPU đang sử dụng (%)`.
+3. **Standard options → Unit → Misc → Percent (0-100)**.
+4. **Standard options**: **Min** = `0`, **Max** = `100`.
+
+Truy vấn đã nhân 100 nên phải chọn **Percent (0-100)**. Nếu chọn **Percent (0.0-1.0)**,
+Grafana sẽ nhân thêm 100 lần nữa, ví dụ 1,3% thành 130%.
+
+### Vì sao không dùng công thức phổ biến hơn?
+
+```promql
+100 - (avg by (instance) (rate(node_cpu_seconds_total{job="node", mode="idle"}[$__rate_interval])) * 100)
+```
+
+Công thức này thường cho kết quả đúng, nhưng giả định mỗi core luôn có **đúng 1 giây CPU cho mỗi
+giây đồng hồ**. Khi test trên Docker Desktop (WSL2), giả định này bị sai. Có lần hai lần scrape chỉ
+cách nhau **14,16 giây** theo timestamp, nhưng `idle` của một core lại tăng **14,84 giây**.
+Kết quả trên cùng dữ liệu (dùng `[1m]`, các giá trị cách nhau 15 giây):
+
+| Công thức | Kết quả (%) |
+|---|---|
+| Chỉ dùng `idle` | 58.17, 31.61, **-0.27, -2.93, -0.74, -2.55** |
+| `idle / tổng mọi mode` | 2.14, 1.42, 1.34, 0.85, 1.11, 1.21 |
+
+- Với công thức chỉ dùng `idle`, hai giá trị đầu cao bất thường vì hệ thống vừa khởi động, chưa có
+  đủ dữ liệu cho cả khoảng `[1m]`. Các giá trị sau **bị âm** do sai lệch thời gian nói trên.
+- Khi chia `idle` cho tổng, cả tử và mẫu đều bị ảnh hưởng gần như nhau nên sai số triệt tiêu.
+- Chỉ đặt **Min = 0** không sửa được dữ liệu sai, mà chỉ khiến phần âm không hiện trên biểu đồ.
+
+## 4. Panel 2: RAM còn trống (Stat)
+
+```promql
+node_memory_MemFree_bytes{job="node"}
+```
+
+`node_memory_MemFree_bytes` là **Gauge** (giá trị có thể tăng hoặc giảm), nên đọc trực tiếp,
+**không dùng `rate()`**.
+
+Chỉnh truy vấn và thanh bên phải:
+
+1. Dưới ô truy vấn, mở **Options → Type → Instant** để chỉ lấy giá trị mới nhất.
+2. Chọn loại biểu đồ **Stat**.
+3. **Panel options → Title**: `RAM còn trống`.
+4. **Value options → Calculation → Last \***: hiển thị giá trị cuối cùng khác null.
+5. **Stat styles → Graph mode → None**: chỉ hiện một con số lớn.
+6. **Standard options → Unit → Data → bytes(SI)**, **Decimals** = `2`.
+
+## 5. Bẫy: hiển thị Bytes thành MB/GB mà không nhân chia trong truy vấn
+
+**Đáp án:** giữ nguyên truy vấn và chọn **Standard options → Unit → Data → bytes(SI)**.
+
+Unit cho Grafana biết **dữ liệu gốc đang là bytes**. Grafana tự đổi sang đơn vị dễ đọc
+(kB, MB, GB...) khi hiển thị, còn dữ liệu gốc không thay đổi.
+
+Ví dụ với giá trị `6042361856` bytes đo được khi test:
+
+| Unit trong Grafana | Cách quy đổi | Hiển thị |
+|---|---|---|
+| **bytes(SI)** (dùng trong bài) | 1 GB = 1000³ bytes | **6.04 GB** |
+| **bytes(IEC)** | 1 GiB = 1024³ bytes | 5.63 GiB |
+| **megabytes(SI)** (**sai**) | Hiểu nhầm giá trị gốc là MB | 6.04 PB |
+
+- **Không chọn megabytes** vì dữ liệu gốc là **bytes**. Unit phải khớp với đơn vị của
+  **dữ liệu gốc**, không phải đơn vị muốn hiển thị.
+- **bytes(SI)** tự chọn MB hay GB theo độ lớn: 850000000 bytes hiện là `850 MB`, còn 6042361856 bytes
+  hiện là `6.04 GB` (khoảng 6042 MB). Số chữ số thập phân tùy vào **Decimals**.
+- Không chia thủ công trong truy vấn rồi vẫn để Unit là bytes. Khi đó giá trị bị quy đổi hai lần nên sai.
+
+## 6. Lưu ý: `MemFree` và `MemAvailable`
+
+| Metric | Ý nghĩa | Đo cùng lúc khi test |
+|---|---|---|
+| `node_memory_MemFree_bytes` | RAM hoàn toàn chưa dùng | 6054301696 bytes (6.05 GB) |
+| `node_memory_MemAvailable_bytes` | Ước tính RAM có thể cấp cho ứng dụng mới mà không cần swap, gồm cả phần cache thu hồi được | 6943227904 bytes (6.94 GB) |
+
+Linux dùng RAM trống làm cache, nên `MemFree` có thể rất thấp dù máy chưa thiếu RAM.
+Bài này dùng `MemFree` theo yêu cầu đề. Nhưng để **quyết định nâng cấp server**, nên theo dõi
+`node_memory_MemAvailable_bytes{job="node"}` theo thời gian để tránh tốn tiền nâng cấp khi chưa cần.
+
+## 7. Chọn loại biểu đồ
+
+**Biểu đồ Gauge** của Grafana khác với **kiểu metric Gauge** của Prometheus.
+
+| Biểu đồ | Phù hợp khi | Ví dụ |
+|---|---|---|
+| **Time series** | Xem xu hướng theo thời gian | CPU (panel 1) |
+| **Stat** | Xem nhanh một con số quan trọng | RAM còn trống (panel 2) |
+| **Gauge** | Xem giá trị so với mức tối thiểu, tối đa | % ổ đĩa đã dùng, từ 0 đến 100 |
+
+## 8. Kết quả kiểm chứng
+
+Dashboard đã được import vào Grafana 12.1.1 qua API. Truy vấn của cả 2 panel được chạy qua API của Grafana:
+
+| Kiểm tra | Kết quả |
+|---|---|
+| Target `node-exporter:9100` | `up = 1` |
+| Import file dashboard JSON | Thành công |
+| Panel CPU, Unit `percent` (**Percent (0-100)**) | Không lỗi, giá trị từ 0.85% đến 2.13%, không có số âm |
+| Panel RAM, Unit `decbytes` (**bytes(SI)**) | Không lỗi, trả về `6042361856` bytes |
+
+API trả về số bytes gốc. Các giá trị hiển thị ở mục 5 được tính theo quy tắc đổi đơn vị của Grafana.
+
+## 9. Kết luận
+
+- CPU là **Counter** nên dùng `rate()`, rồi chia `idle` cho tổng mọi mode. RAM là **Gauge** nên đọc trực tiếp.
+- Chọn **Unit** theo đơn vị của dữ liệu gốc (bytes), Grafana sẽ tự đổi sang MB hoặc GB.
