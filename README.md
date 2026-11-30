@@ -859,7 +859,27 @@ Dashboard được import qua API. Cả 3 target của job `servers` đều có 
 Khi đổi server, **tiêu đề, biểu đồ và số RAM** đều thay đổi trong cùng một dashboard.
 Với Unit `bytes(SI)`, Grafana tự chọn MB hoặc GB như ở Bài 2.
 
-Ảnh được chụp tự động bằng Microsoft Edge (chế độ headless). Mỗi server được chọn qua tham số URL
+### Ảnh chụp trực tiếp trên Grafana
+
+Các ảnh sau được chụp trên giao diện Grafana sau khi đăng nhập. Số RAM vẫn là **số liệu mô phỏng** như mục 2.
+
+**Menu Server có đủ 3 server, đang chọn `app-server-1` (1.23 GB):**
+
+![Menu Server có đủ 3 server](docs/images/bai4-thuc-te-menu-server.png)
+
+**Chuyển sang `db-server-1` (614.40 MB):**
+
+![Dashboard khi chọn db-server-1](docs/images/bai4-thuc-te-db-server-1.png)
+
+**Chuyển sang `cache-server-1` (307.20 MB):**
+
+![Dashboard khi chọn cache-server-1](docs/images/bai4-thuc-te-cache-server-1.png)
+
+Menu không có `node-exporter:9100` của Bài 2 vì truy vấn của biến đã lọc `job="servers"`.
+
+### Ảnh chụp tự động từ stack test
+
+Các ảnh sau được chụp tự động bằng Microsoft Edge (chế độ headless). Mỗi server được chọn qua tham số URL
 `var-instance`, ví dụ `?var-instance=db-server-1:9100`. Grafana trong stack test cho xem mà không cần đăng nhập
 nên ảnh có nút **Sign in**.
 
