@@ -617,16 +617,63 @@ Code trong repo được chạy trong một stack Docker Compose riêng, theo 2 
 | Tạo tải trong 200 giây (sau khi thêm tag) | 117693 request, có 30 lần GC |
 
 Kiểm thử tải chỉ để tạo số liệu cho biểu đồ, không phải để đánh giá hiệu năng của app.
-Ảnh được chụp tự động bằng Microsoft Edge (chế độ headless). Grafana trong stack test cho xem mà không cần đăng nhập
-nên ảnh có nút **Sign in**.
+Hai ảnh ở mục 4 và ảnh bên dưới được chụp tự động từ stack test bằng Microsoft Edge (chế độ headless).
+Grafana trong stack này cho xem mà không cần đăng nhập nên ảnh có nút **Sign in**. Ảnh ở mục 7 được chụp
+trực tiếp trên giao diện Grafana sau khi đăng nhập.
 
 **Toàn bộ dashboard, gồm Heap, GC và HTTP Duration:**
 
 ![Toàn bộ dashboard JVM Micrometer 4701](docs/images/bai3-dashboard-day-du.png)
 
-## 7. Kết luận
+## 7. Lỗi thực tế: có tên app nhưng vẫn "No data"
+
+### Hiện tượng
+
+Khi vừa chạy stack và mở dashboard với **Last 24 hours**, ô Application **đã có** `MD05_Session14_Homework`
+nhưng các panel trong ảnh vẫn báo **N/A** hoặc **No data**. Vì vậy đây **không phải lỗi thiếu tag**:
+
+![Dashboard báo N/A và No data khi chọn Last 24 hours](docs/images/bai3-no-data-24-gio.png)
+
+### Nguyên nhân
+
+Với truy vấn theo khoảng thời gian, dữ liệu được tính tại các mốc cách nhau một khoảng gọi là **step**,
+không phải tại mọi mẫu. Khoảng thời gian càng dài thì step thường càng lớn. Khi app vừa chạy, có thể
+**chưa có mốc nào nằm sau mẫu dữ liệu đầu tiên**.
+
+Lúc kiểm tra (17:03:49), cả 3 target đều **UP** và Prometheus đã có 12 mẫu của `process_uptime_seconds`.
+Mẫu đầu tiên có lúc **17:00:56**. Truy vấn thử metric này với 2 khoảng thời gian:
+
+| Khoảng xem | Step dùng để thử | Mốc cuối | Số điểm có dữ liệu |
+|---|---|---|---|
+| 24 giờ | 5 phút | 17:00:00 (trước mẫu đầu tiên) | **0** |
+| 5 phút | 15 giây | 17:03:45 | **12** |
+
+Step trong bảng được chọn để mô phỏng. Step thật của Grafana còn phụ thuộc vào độ rộng của panel và cấu hình truy vấn.
+
+### Cách sửa và kết quả
+
+Chọn **Last 5 minutes**, gọi `/api/hello` nhiều lần rồi bấm **Refresh**:
+
+![Dashboard có số liệu khi chọn Last 5 minutes](docs/images/bai3-co-du-lieu-5-phut.png)
+
+- **Heap used** là 0.52%, **Non-Heap used** là 4.66%.
+- **Rate** tăng lên hơn 4 request/giây khi gọi API, rồi giảm dần.
+- **Duration:** `AVG` là 1.32 ms, còn `MAX` là 10.9 ms, cao hơn khoảng 8 lần.
+- `MAX` giảm từ hơn 70 ms xuống khoảng 11 ms vì đây là mức cao nhất **trong khoảng thời gian gần đây**,
+  không phải từ lúc app khởi động. Khi request chậm không còn nằm trong khoảng này, `MAX` sẽ giảm.
+
+### Cách phân biệt lỗi "No data"
+
+| Dấu hiệu | Kiểm tra trước |
+|---|---|
+| Ô Application **trống** | Metric có nhãn `application` không, Prometheus đã lấy được metric của app chưa |
+| Ô Application **có tên app**, gần như mọi panel đều trống | Khoảng thời gian, sau đó là ô Instance và trạng thái target |
+| **Chỉ vài panel** trống | App có metric mà panel đó cần không (xem mục 4) |
+
+## 8. Kết luận
 
 - Dashboard 4701 có sẵn cả 5 thông số cần theo dõi, không cần tự vẽ từng biểu đồ.
 - Template chỉ dùng tốt khi metric có **đúng nhãn** mà nó cần. Trước khi import, nên xem **Variables** của template.
 - Ô Application trống do thiếu `management.metrics.tags.application: ${spring.application.name}`.
   Sau khi thêm, phải **build lại image**.
+- "No data" có nhiều nguyên nhân. Nếu ô Application đã có tên app, hãy kiểm tra **khoảng thời gian** trước.
