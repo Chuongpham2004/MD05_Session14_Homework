@@ -158,7 +158,19 @@ Truy vấn `up` qua data source `http://prometheus:9090` trả về giá trị `
 `instance="localhost:9090"` ở đây **không sai**. Đây là target trong `prometheus.yml`, do **Prometheus**
 tự scrape chính nó, nên `localhost` trỏ đúng về container Prometheus.
 
-Kiểm tra DNS nội bộ từ container Grafana:
+### Kiểm tra trên giao diện Grafana
+
+Vào **Explore**, chọn data source `prometheus` và chạy truy vấn `up`:
+
+![Truy vấn up trong Grafana Explore](docs/images/bai1-explore-query-up.png)
+
+Kết quả `up = 1`, nghĩa là Grafana đã đọc được dữ liệu từ Prometheus:
+
+![Kết quả truy vấn up bằng 1](docs/images/bai1-explore-ket-qua-up.png)
+
+### Kiểm tra DNS nội bộ
+
+Chạy lệnh sau để phân giải tên `prometheus` từ container Grafana:
 
 ```bash
 docker compose exec grafana getent hosts prometheus
