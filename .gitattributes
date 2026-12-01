@@ -2,3 +2,4 @@
 *.bat text eol=crlf
 *.jar binary
 bai4-servers/** text eol=lf
+bai5-alerting/** text eol=lf

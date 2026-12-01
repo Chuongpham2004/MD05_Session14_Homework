@@ -1,0 +1,14 @@
+# Lab chi gui den webhook noi bo. Khi dung Slack/Telegram, KHONG ghi token vao file nay:
+# dung api_url_file (Slack) hoac bot_token_file (Telegram) tro den file secret ngoai Git.
+route:
+  receiver: team-webhook
+  group_by: ['alertname', 'instance']
+  group_wait: 5s
+  group_interval: 30s
+  repeat_interval: 4h
+
+receivers:
+  - name: team-webhook
+    webhook_configs:
+      - url: http://receiver:8080/alertmanager
+        send_resolved: true

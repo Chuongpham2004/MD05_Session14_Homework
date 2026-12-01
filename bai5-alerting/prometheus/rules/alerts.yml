@@ -1,0 +1,18 @@
+groups:
+  - name: availability
+    rules:
+      - alert: ServerDown
+        expr: up{job="servers"} == 0
+        for: 10s
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Không lấy được metrics từ {{ $labels.instance }}'
+
+      - alert: GrafanaDown
+        expr: up{job="grafana"} == 0
+        for: 10s
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Không lấy được metrics từ Grafana'

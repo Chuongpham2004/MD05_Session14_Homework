@@ -1,0 +1,25 @@
+# promtool test rules: kiem tra luat truoc khi merge, khong can chay Prometheus
+rule_files:
+  - ../rules/alerts.yml
+
+evaluation_interval: 5s
+
+tests:
+  - interval: 5s
+    input_series:
+      # 1 = dang chay, 0 = da sap (sap tu giay thu 10)
+      - series: 'up{job="servers", instance="app-server-1:9100"}'
+        values: '1 1 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 15s                # moi sap 5 giay -> chua du "for: 10s"
+        alertname: ServerDown
+        exp_alerts: []
+      - eval_time: 25s                # da sap 15 giay -> phai canh bao
+        alertname: ServerDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: servers
+              instance: app-server-1:9100
+            exp_annotations:
+              summary: 'Không lấy được metrics từ app-server-1:9100'

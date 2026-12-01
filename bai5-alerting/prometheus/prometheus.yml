@@ -1,0 +1,30 @@
+# Cac khoang thoi gian duoc rut ngan de thu nhanh, khong dung cho production
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+  external_labels:
+    replica: '${REPLICA}'             # phan biet 2 Prometheus
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+alerting:
+  # Bo nhan replica de canh bao tu 2 Prometheus giong het nhau, Alertmanager moi gop duoc
+  alert_relabel_configs:
+    - action: labeldrop
+      regex: replica
+  # Gui den TAT CA Alertmanager, khong dat load balancer o giua
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - 'alertmanager-1:9093'
+            - 'alertmanager-2:9093'
+
+scrape_configs:
+  - job_name: 'servers'
+    static_configs:
+      - targets: ['app-server-1:9100']
+
+  - job_name: 'grafana'               # de he thong canh bao doc lap phat hien Grafana sap
+    static_configs:
+      - targets: ['grafana:3000']

@@ -902,3 +902,335 @@ nên ảnh có nút **Sign in**.
 - Chọn một server thì dùng `=`, chọn nhiều server thì phải dùng `=~`.
 - Khi thêm server, chỉ cần thêm target vào job `servers` và cho Prometheus đọc lại cấu hình.
   Sau khi Prometheus lấy được dữ liệu, tải lại dashboard để cập nhật menu, không cần tạo dashboard mới.
+
+---
+
+# Bài 5: Cuộc chiến cảnh báo - Grafana Alerts và Alertmanager
+
+## 1. Kết luận nhanh
+
+**Ủng hộ System Architect: dùng Prometheus + Alertmanager làm hệ thống cảnh báo chính. Grafana dùng để xem dashboard.**
+
+| Vấn đề | Grafana Alerts (1 máy, tạo luật trên giao diện) | Prometheus + Alertmanager |
+|---|---|---|
+| Grafana sập | **Ngừng kiểm tra luật và ngừng gửi cảnh báo** | Vẫn cảnh báo, và có thể báo cả việc Grafana sập |
+| High Availability | Làm được, nhưng phải có thêm database dùng chung và cấu hình cụm | Các Alertmanager tự đồng bộ, **không cần database dùng chung** |
+| Nơi lưu luật | Database của Grafana | File YAML trong Git |
+| Review và rollback | Có lịch sử trong Grafana, nhưng không đi qua Pull Request | Pull Request, CI kiểm tra, `git revert` |
+
+Alertmanager không tự hết SPOF. Nếu chỉ chạy **1 Prometheus hoặc 1 Alertmanager**, hoặc đặt tất cả trên
+**cùng một máy**, hệ thống vẫn có SPOF (xem mục 4 và 7).
+
+## 2. So sánh kiến trúc
+
+Một hệ thống cảnh báo có 2 việc: **kiểm tra luật** (điều kiện đã đúng chưa?) và **gửi thông báo**
+(gộp, chống trùng, tắt tạm, chọn nơi nhận).
+
+```mermaid
+flowchart LR
+    S[Server, ứng dụng] -->|metrics| P1[Prometheus 1<br/>kiểm tra luật]
+    S -->|metrics| P2[Prometheus 2<br/>kiểm tra luật]
+    P1 --> A1[Alertmanager 1]
+    P1 --> A2[Alertmanager 2]
+    P2 --> A1
+    P2 --> A2
+    A1 <-->|gossip| A2
+    A1 --> N[Slack / Telegram / Email]
+    A2 --> N
+    P1 -.->|dữ liệu| G[Grafana<br/>chỉ xem dashboard]
+```
+
+| | Grafana Alerts | Prometheus + Alertmanager |
+|---|---|---|
+| Kiểm tra luật | Grafana, bằng cách **truy vấn data source** | **Prometheus**, trên dữ liệu của chính nó |
+| Gửi thông báo | Alertmanager **tích hợp trong Grafana** | **Alertmanager** chạy riêng |
+| Nguồn dữ liệu | Nhiều loại: Prometheus, Loki, SQL... | Metrics trong Prometheus |
+
+- **Alertmanager không kiểm tra luật.** Việc này do Prometheus làm, nên phải bảo vệ **cả hai**.
+- Với Grafana 1 máy, dashboard, kiểm tra luật và gửi thông báo đều **phụ thuộc vào cùng một Grafana**.
+  Nếu Grafana hết RAM vì dashboard nặng thì cảnh báo cũng dừng theo.
+- Grafana Alerts cần **cả Grafana và data source** cùng hoạt động.
+
+## 3. Grafana sập thì luật cảnh báo ra sao?
+
+Phần này nói về luật **do Grafana quản lý**, trên **1 máy Grafana**:
+
+| Thành phần | Khi Grafana sập |
+|---|---|
+| Định nghĩa luật | **Không mất** nếu database còn (mặc định là SQLite, trong container nằm ở `/var/lib/grafana/grafana.db`). Mất database mà không có bản sao lưu thì mất luật |
+| Kiểm tra luật | **Dừng hoàn toàn** |
+| Gửi thông báo | **Dừng**, kể cả với cảnh báo đã phát hiện nhưng chưa gửi |
+| Sự cố kết thúc trước khi Grafana chạy lại | **Có thể bị bỏ lỡ**: trong bài thử, Grafana không gửi cảnh báo nào về sự cố này |
+| Sự cố vẫn còn khi Grafana chạy lại | Được phát hiện **muộn** |
+
+Điều nguy hiểm nhất: **không có cảnh báo không có nghĩa là hệ thống ổn**. Đội vận hành không nhận được tin nhắn nào,
+trong khi server có thể đang sập. Đây là **Single Point of Failure (SPOF)**.
+
+**Hết RAM và mất mạng khác nhau:**
+
+- **Hết RAM:** tiến trình Grafana có thể bị hệ điều hành tắt nên không còn gì kiểm tra luật.
+  `restart: unless-stopped` giúp container chạy lại, nhưng vẫn có khoảng thời gian không được giám sát.
+  Nếu cả máy chủ sập thì phải chờ máy chạy lại.
+- **Mất mạng:** Grafana có thể vẫn chạy.
+  - Không gọi được **Prometheus**: Grafana không có dữ liệu để kiểm tra luật. Tùy cấu hình, Grafana có thể báo
+    lỗi data source như tình huống S4, nhưng đó không phải cảnh báo `ServerDown`.
+  - Không gọi được **Slack/Telegram**: luật vẫn được kiểm tra nhưng thông báo không đến nơi.
+
+**Ngoại lệ:** luật lưu trong Prometheus nhưng **xem qua giao diện Grafana** (data source-managed) vẫn do Prometheus
+kiểm tra, nên Grafana sập không làm luật dừng. Ngược lại, nếu luật vẫn do Grafana kiểm tra và chỉ gửi cảnh báo sang
+Alertmanager bên ngoài thì Grafana **vẫn là SPOF ở bước kiểm tra luật**.
+
+## 4. High Availability của Alertmanager
+
+### Cách hoạt động
+
+1. Chạy ít nhất 2 Prometheus có cùng cấu hình thu thập metrics và luật. Mỗi Prometheus **tự thu thập metrics và
+   kiểm tra luật**.
+2. Mỗi Prometheus gửi cảnh báo đến **tất cả** Alertmanager. **Không đặt load balancer ở giữa**, vì
+   load balancer có thể trở thành SPOF mới và không đảm bảo mọi Alertmanager đều nhận được cảnh báo.
+3. Các Alertmanager dùng **gossip** để đồng bộ **silence** và **lịch sử gửi thông báo** (notification log).
+   Bản thân cảnh báo **không** được đồng bộ, nên bước 2 là bắt buộc.
+4. Các Alertmanager gửi theo thứ tự. Node sau chờ thêm (mặc định 15 giây mỗi vị trí), xem lịch sử gửi
+   rồi **bỏ qua** nếu thông báo đã được gửi. Nếu node trước bị sập, node sau vẫn gửi.
+5. Khi các node mất kết nối với nhau, Alertmanager chọn **thà gửi trùng còn hơn bỏ lỡ** (fail open).
+   HA vì vậy **không đảm bảo mỗi cảnh báo chỉ được gửi đúng một lần**.
+
+Alertmanager **không cần quá nửa số node hoạt động** (quorum) để gửi cảnh báo. Cụm 2 node mất 1 node vẫn gửi được.
+
+Phần cấu hình quan trọng trong [prometheus.yml](bai5-alerting/prometheus/prometheus.yml) (viết gọn):
+
+```yaml
+alerting:
+  alert_relabel_configs:
+    - action: labeldrop      # bỏ nhãn phân biệt 2 Prometheus
+      regex: replica
+  alertmanagers:
+    - static_configs:
+        - targets: ['alertmanager-1:9093', 'alertmanager-2:9093']
+```
+
+Nếu không bỏ nhãn `replica`, Alertmanager coi cảnh báo từ 2 Prometheus là **2 cảnh báo khác nhau**.
+
+### So với Grafana HA
+
+**Grafana cũng hỗ trợ HA.** Alertmanager tích hợp trong Grafana cũng dùng gossip (hoặc Redis) để hạn chế gửi trùng.
+Cụm Grafana được cấu hình đúng, có database HA, có thể loại bỏ SPOF ở lớp Grafana. Khác biệt chính là độ phức tạp:
+
+| Tiêu chí | Grafana HA | Prometheus + Alertmanager HA |
+|---|---|---|
+| Database | Phải đổi từ SQLite sang **MySQL/PostgreSQL dùng chung**. Database này cũng cần HA, nếu không sẽ thành **SPOF mới** | Không cần database dùng chung. Mỗi Prometheus có dữ liệu riêng, mỗi Alertmanager lưu trạng thái riêng |
+| Kiểm tra luật | Mặc định **mọi node đều kiểm tra mọi luật**, nên số truy vấn đến data source tăng theo số node. Bản mới có tùy chọn chỉ để 1 node kiểm tra | Mỗi Prometheus kiểm tra trên **dữ liệu của chính nó**. Đổi lại, mỗi server bị lấy metrics nhiều lần hơn |
+| Phụ thuộc khi kiểm tra luật | Grafana, database và data source | Prometheus và dữ liệu nó đã thu thập |
+| Chống gửi trùng | Cố gắng hạn chế, **vẫn có thể trùng** | Cố gắng hạn chế, **vẫn có thể trùng** |
+| Ảnh hưởng từ dashboard | Dashboard và cảnh báo dùng **chung tài nguyên** của Grafana | Grafana sập không làm dừng cảnh báo. Truy vấn dashboard quá nặng vẫn có thể ảnh hưởng **Prometheus** |
+
+Chỉ tăng số container Grafana **chưa phải là HA**. Phải cấu hình database dùng chung và HA cho phần cảnh báo.
+Nếu không, mỗi node có thể có bộ luật riêng hoặc gửi thông báo trùng.
+
+## 5. Giao diện Grafana và Infrastructure as Code (IaC)
+
+### Khuyết điểm khi tạo luật bằng kéo thả
+
+| Khuyết điểm | Hậu quả |
+|---|---|
+| Luật nằm trong **database**, không nằm trong Git | Không biết môi trường đang chạy có giống Git không (configuration drift) |
+| Lưu trên giao diện là thay đổi được áp dụng | Không có Pull Request, không có CI chặn lỗi trước khi áp dụng |
+| Thao tác tay trên dev, staging, production | Dễ làm sót hoặc làm khác nhau, khó lặp lại |
+| Lịch sử nằm **trong chính Grafana** | Không gắn với Pull Request và commit của ứng dụng. Mất database thì mất luôn lịch sử |
+| File xuất ra **dài hơn** | Khó đọc khi review. Phải xuất lại sau mỗi lần sửa, quên xuất thì file trong Git bị cũ |
+
+Cùng điều kiện `up == 0`, luật Prometheus chỉ cần vài dòng. File YAML do Grafana xuất ra có thêm truy vấn A,
+biểu thức B, `datasourceUid`, `intervalMs`, `maxDataPoints`... `datasourceUid` còn phải khớp với data source
+ở môi trường mới.
+
+### Grafana vẫn có thể làm IaC
+
+Các khuyết điểm trên đến từ **cách quản lý bằng giao diện**. Grafana vẫn hỗ trợ:
+
+- **File provisioning, Terraform hoặc API** để quản lý luật từ code lưu trong Git.
+- **Lịch sử phiên bản của luật** từ bản 11.6: xem, so sánh và khôi phục phiên bản cũ. Luật được provisioning
+  chỉ so sánh được, không khôi phục được. Tính năng này hữu ích nhưng không thay được Pull Request và CI.
+
+Tuy nhiên, luật tạo từ **file provisioning không sửa được trên giao diện**. Phải sửa file rồi khởi động lại Grafana
+hoặc gọi API để đọc lại. **Khi đó, lợi thế sửa luật production bằng "kéo thả" cũng không còn.**
+Ngoài ra, provisioning notification policy sẽ **ghi đè toàn bộ cây policy**, nên phải quản lý cả cây ở một nơi.
+
+### Ưu điểm của file YAML
+
+```text
+Sửa YAML -> Pull Request -> CI kiểm tra -> Review -> Merge -> Triển khai và reload
+
+Nếu có lỗi: git revert -> CI kiểm tra lại -> Triển khai và reload
+```
+
+Cần quản lý **2 loại file** trong Git:
+
+| File | Nội dung | Kiểm tra trong CI |
+|---|---|---|
+| [prometheus/rules/alerts.yml](bai5-alerting/prometheus/rules/alerts.yml) | **Khi nào** phải cảnh báo | `promtool check rules`, `promtool test rules` |
+| [alertmanager/alertmanager.yml](bai5-alerting/alertmanager/alertmanager.yml) | **Gửi cho ai**, gộp và gửi lại thế nào | `amtool check-config` |
+
+- **Dễ review:** ví dụ, diff `for: 10s` → `for: 10m` cho thấy cảnh báo sẽ chậm đi nhiều.
+  Reviewer có thể hỏi lý do trước khi merge.
+- **Dễ truy vết:** `git log` và `git blame` cho biết ai sửa và sửa lúc nào. Commit message và Pull Request
+  giúp biết lý do.
+- **Dễ rollback và dựng lại:** `git revert` tạo commit mới để hoàn tác thay đổi mà vẫn giữ lịch sử.
+  Máy mới có thể dùng lại cấu hình trong Git.
+- **`git revert` chưa thay đổi hệ thống đang chạy.** Phải triển khai lại file và reload trên **tất cả** Prometheus
+  hoặc Alertmanager dùng file đó. Nếu reload bị lỗi, chúng tiếp tục chạy cấu hình cũ. Cần theo dõi
+  `prometheus_config_last_reload_successful` và `alertmanager_config_last_reload_successful`.
+- **Không commit token, mật khẩu hoặc webhook URL bí mật.** Dùng `api_url_file` (Slack) hoặc `bot_token_file`
+  (Telegram) để đọc từ file secret. Nếu lỡ commit thì phải **đổi secret**, vì `git revert` không xóa nó khỏi lịch sử.
+
+Các lệnh có thể đưa vào CI (ở đây chạy trong lab đang bật):
+
+```bash
+docker compose -f bai5-alerting/docker-compose.yml exec prometheus-1 sh -c "promtool check config /etc/prometheus/prometheus.yml && promtool test rules /etc/prometheus/tests/alerts_test.yml"
+docker compose -f bai5-alerting/docker-compose.yml exec alertmanager-1 sh -c "amtool check-config /etc/alertmanager/alertmanager.yml"
+```
+
+`promtool check config` kiểm tra luôn các file luật được khai báo trong `rule_files`.
+
+## 6. Kết quả kiểm chứng
+
+### Cách thử
+
+Lab nằm trong [bai5-alerting/](bai5-alerting/), chạy riêng với stack của Bài 1-4: 2 Prometheus 3.5.0,
+2 Alertmanager 0.28.1, 1 Grafana 12.1.1, 1 Node Exporter làm `app-server-1` và 1 webhook nhận thông báo
+(thay cho Slack/Telegram).
+
+```bash
+docker compose -f bai5-alerting/docker-compose.yml up -d
+# Chờ http://localhost:13001 mở được rồi chạy 1 lần (dùng Git Bash trên Windows)
+sh bai5-alerting/setup-grafana.sh
+docker compose -f bai5-alerting/docker-compose.yml logs -f receiver
+
+# Ví dụ: ở terminal khác, tắt Grafana rồi tạo sự cố
+docker compose -f bai5-alerting/docker-compose.yml kill grafana
+docker compose -f bai5-alerting/docker-compose.yml stop app-server-1
+
+# Xong thì xóa lab (lệnh này chỉ xóa volume của lab)
+docker compose -f bai5-alerting/docker-compose.yml down -v
+```
+
+Grafana và Prometheus đều có luật `ServerDown`: cảnh báo khi `up` bằng 0, với `for: 10s`.
+Luật của Grafana được tạo **qua API**, không phải bằng cách bấm trên giao diện. Header `X-Disable-Provenance`
+giúp luật vẫn sửa được trên giao diện. Luật được lưu trong database của Grafana.
+
+**Giới hạn của bài thử:**
+
+- Tất cả container nằm trên **1 máy**, nên đây chỉ là mô phỏng.
+- `docker compose kill` mô phỏng tiến trình bị tắt đột ngột, **không** tạo lỗi hết RAM hay mất mạng thật.
+- Mỗi tình huống chỉ chạy **1 lần** với thời gian được rút ngắn.
+- Grafana kiểm tra luật mỗi 10 giây, còn Prometheus mỗi 5 giây. **Không dùng các mốc thời gian để so sánh tốc độ.**
+
+### Các tình huống sự cố
+
+Giờ trong bảng là UTC, lấy từ container nhận thông báo. Cột đầu là lúc bắt đầu chạy lệnh tắt `app-server-1`.
+Bảng chỉ ghi thông báo báo lỗi (`firing`).
+
+| Tình huống | Tắt `app-server-1` | Alertmanager báo `ServerDown` | Grafana báo `ServerDown` |
+|---|---|---|---|
+| **S0.** Mọi thứ bình thường | 12:16:15 | 12:16:41 | 12:16:59 |
+| **S1.** Grafana sập, sự cố kết thúc **trước khi** Grafana chạy lại | 12:19:58 | 12:20:43 | **Không có** |
+| **S2.** Grafana sập, sự cố **vẫn còn** khi Grafana chạy lại lúc 12:26:16 | 12:24:45 | 12:25:19 | **12:26:35**, sau khi Grafana chạy lại |
+| **S3a.** Tắt `alertmanager-1` | 12:33:16 | 12:34:02 | 12:33:45 |
+| **S3b.** Tắt `alertmanager-2` | 12:37:56 | 12:38:22 | 12:38:25 |
+| **S4.** Tắt `prometheus-1` **và** `alertmanager-1` | 12:42:57 | 12:43:22 | **Không có**, chỉ báo `DatasourceError` lúc 12:42:22 |
+| **S5.** Tắt **cả 2** Alertmanager | 12:48:02 | **Không có** | 12:48:25 |
+
+Nhận xét:
+
+- **S1 và S2 cho thấy SPOF của Grafana.** Ở S1, `app-server-1` được bật lại lúc 12:20:59, còn Grafana
+  chạy lại lúc 12:22:20. Trong khoảng 90 giây theo dõi sau đó, Grafana **không gửi thông báo nào** về sự cố đã kết thúc.
+- Ở S1 và S2, Alertmanager còn gửi cảnh báo **`GrafanaDown`** (12:19:39 và 12:24:39). Hệ thống cảnh báo độc lập
+  báo được cả khi Grafana sập.
+- **S3 và S4:** mất 1 Alertmanager, hoặc mất 1 Prometheus cùng 1 Alertmanager, thì vẫn có cảnh báo.
+- **Chống gửi trùng:** ở S0, dù có 2 Prometheus và 2 Alertmanager, receiver chỉ nhận **1** thông báo lỗi
+  `ServerDown` từ Alertmanager. Các tình huống khác cũng không bị gửi trùng. Bài này chưa thử trường hợp
+  các Alertmanager vẫn chạy nhưng mất kết nối với nhau.
+- **S4:** trong lab, Grafana chỉ dùng `prometheus-1`. Có thể đặt một địa chỉ HA trước các Prometheus để giảm rủi ro này,
+  nhưng phải vận hành thêm một thành phần.
+- **S5 cho thấy giới hạn của Alertmanager.** Khi cả cụm bị tắt thì không có thông báo nào từ Alertmanager,
+  còn Grafana vẫn báo được. Sự cố kết thúc trước khi cụm chạy lại cũng bị bỏ lỡ (theo dõi thêm khoảng 60 giây).
+  Vì vậy cần đặt các node trên máy khác nhau và giám sát chính hệ thống cảnh báo (mục 7).
+
+Trong S2, máy chạy lab vào chế độ ngủ từ 12:27:33 đến 12:30:36. Các thông báo của S2 trong bảng được gửi
+**trước** lúc đó. Nhật ký Windows không ghi nhận lần ngủ nào trong S3-S5.
+
+### IaC và rollback
+
+**Grafana:** đổi `for` từ `10s` thành `10m` qua API, không qua file trong Git:
+
+| Kiểm tra | Kết quả |
+|---|---|
+| Giá trị trong Grafana | Đọc lại ngay sau khi sửa đã là `10m` |
+| File trong thư mục `bai5-alerting` | **Không thay đổi**, nên Git không biết luật đã bị sửa |
+| Lịch sử trong Grafana | Có đủ **2 phiên bản**: `10s` và `10m` (chưa thử khôi phục) |
+
+**Prometheus:** thử trong một Git repo tạm, tách khỏi repo bài tập:
+
+| Thay đổi | `promtool check rules` | `promtool test rules` |
+|---|---|---|
+| Sai cú pháp: thiếu dấu `}` | **Báo lỗi**, exit code 1 | Không chạy |
+| Sai logic: `== 0` thành `== 2` | **Không phát hiện được**, exit code 0 | **Báo lỗi**, exit code 1 |
+
+Luật `== 2` đúng cú pháp nhưng không bao giờ cảnh báo, vì `up` chỉ là 0 hoặc 1. **CI chỉ kiểm tra cú pháp là chưa đủ**,
+cần có [unit test cho luật](bai5-alerting/prometheus/tests/alerts_test.yml). Bài này chạy các lệnh trực tiếp,
+**chưa cài đặt pipeline CI**.
+
+Để thử rollback, bài đọc giá trị `for` mà Prometheus đang dùng qua `/api/v1/rules`:
+
+| Bước | Giá trị đang chạy |
+|---|---|
+| Ban đầu | 10 giây |
+| Commit `for: 10m` và reload | 600 giây |
+| `git revert HEAD` và reload | **10 giây** |
+
+`git log` có đủ 3 commit: luật ban đầu, thay đổi và commit revert.
+
+## 7. Đề xuất triển khai
+
+1. Chạy **ít nhất 2 Prometheus và 2 Alertmanager trên các máy khác nhau**, tốt nhất ở các khu vực (zone) khác nhau.
+   Đặt tất cả trên 1 VPS thì VPS đó vẫn là SPOF.
+2. Giữa các Alertmanager, mở cổng **9094 cả TCP và UDP**, chỉ trong mạng nội bộ.
+   Không mở trực tiếp các cổng 9090, 9093 và 9094 ra Internet.
+3. Dùng **Dead Man's Switch**: một cảnh báo **luôn bật** (ví dụ `expr: vector(1)`), gửi đều đặn đến dịch vụ
+   **bên ngoài hệ thống**. Khi không còn nhận được tín hiệu, dịch vụ này báo động bằng **kênh riêng**.
+   Cách này phát hiện được cả trường hợp S5. Cần đặt chu kỳ gửi lại ngắn hơn thời gian chờ của dịch vụ bên ngoài.
+   Lab chưa cài phần này.
+4. Dùng **ít nhất 2 kênh thông báo** cho cảnh báo nghiêm trọng, vì Slack hoặc Telegram cũng có thể gặp sự cố.
+5. Lưu luật và cấu hình Alertmanager trong Git, bắt buộc Pull Request và CI. Sau khi triển khai,
+   kiểm tra kết quả reload trên **mọi node**.
+6. Định kỳ thử tắt từng node để chắc chắn cảnh báo vẫn đến nơi.
+
+**Trả lời Leader Dev:** kéo thả đúng là tiện. Đội Dev có thể dùng Grafana **Explore** để thử PromQL và xem biểu đồ,
+sau đó đưa câu truy vấn vào file YAML và tạo Pull Request. Cách này giữ được sự tiện lợi khi thử nghiệm,
+còn luật production vẫn được review.
+
+Grafana Alerts vẫn phù hợp với **cảnh báo phụ, ít quan trọng**, hoặc khi cần cảnh báo từ **nguồn không phải Prometheus**
+như SQL. Nếu dùng cho cảnh báo quan trọng thì phải có HA và quản lý luật bằng code.
+**Không nên để cả hai hệ thống gửi cùng một cảnh báo đến cùng một kênh**. Nếu chạy độc lập như trong lab, chúng không
+chống trùng cho nhau: ở S0, receiver nhận thông báo từ cả hai.
+
+## 8. Kết luận
+
+- **SPOF:** Grafana chạy 1 máy bị sập thì luật vẫn còn nếu database còn, nhưng **không được kiểm tra và không gửi
+  cảnh báo**. Trong bài thử, sự cố bị bỏ lỡ hoàn toàn (S1) hoặc được báo muộn (S2).
+- **HA:** các Alertmanager đồng bộ trực tiếp với nhau, không cần database dùng chung và ưu tiên gửi trùng hơn bỏ lỡ.
+  Phải chạy dự phòng **cả Prometheus lẫn Alertmanager**. Grafana cũng có HA nhưng cần thêm database dùng chung.
+- **IaC:** YAML trong Git giúp review, kiểm tra tự động và rollback bằng `git revert` kèm triển khai lại.
+  Grafana cũng hỗ trợ IaC, nhưng luật từ file provisioning không sửa được bằng kéo thả.
+- **Nên tách hệ thống cảnh báo khỏi công cụ xem dashboard**, và dùng một hệ thống bên ngoài để giám sát
+  chính hệ thống cảnh báo.
+
+### Tài liệu tham khảo
+
+- Prometheus: [Alertmanager High Availability](https://prometheus.io/docs/alerting/0.34/high_availability/)
+- Grafana: [Cấu hình HA cho Alerting](https://grafana.com/docs/grafana/latest/alerting/set-up/configure-high-availability/)
+- Grafana: [Cài đặt Grafana HA](https://grafana.com/docs/grafana/latest/setup-grafana/set-up-for-high-availability/)
+- Grafana: [File provisioning cho Alerting](https://grafana.com/docs/grafana/latest/alerting/set-up/provision-alerting-resources/file-provisioning/)
+- Grafana: [Lịch sử phiên bản của luật cảnh báo](https://grafana.com/whats-new/2025-03-05-alert-rule-version-history/)
+  và [giới hạn khi khôi phục](https://grafana.com/whats-new/2025-03-06-alert-rule-version-history/)
+
+Một số tài liệu trên dành cho phiên bản khác với phiên bản dùng trong lab. Khi triển khai, cần xem tài liệu đúng phiên bản.

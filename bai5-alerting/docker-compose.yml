@@ -1,0 +1,60 @@
+# Bai 5: lab rieng de so sanh Grafana Alerts va Prometheus + Alertmanager.
+# Chay tu thu muc goc: docker compose -f bai5-alerting/docker-compose.yml up -d
+# Tat ca container nam tren CUNG 1 may nen day chi la MO PHONG, khong phai HA that.
+name: bai5-alerting
+
+services:
+  # ===== Server bi giam sat: tat container nay de tao su co =====
+  app-server-1:
+    image: prom/node-exporter:v1.9.1
+
+  # ===== 2 Prometheus cung doc mot bo luat =====
+  prometheus-1: &prometheus
+    image: prom/prometheus:v3.5.0
+    environment:
+      REPLICA: prometheus-1
+    volumes:
+      # Mount ca thu muc: Git thay file moi thi container van thay noi dung moi
+      - ./prometheus:/etc/prometheus:ro
+
+  prometheus-2:
+    <<: *prometheus
+    environment:
+      REPLICA: prometheus-2
+
+  # ===== Cum 2 Alertmanager, dong bo voi nhau qua cong 9094 =====
+  alertmanager-1: &alertmanager
+    image: prom/alertmanager:v0.28.1
+    volumes:
+      - ./alertmanager:/etc/alertmanager:ro
+    command:
+      - '--config.file=/etc/alertmanager/alertmanager.yml'
+      - '--storage.path=/alertmanager'
+      - '--cluster.listen-address=0.0.0.0:9094'
+      - '--cluster.peer=alertmanager-1:9094'
+      - '--cluster.peer=alertmanager-2:9094'
+
+  alertmanager-2:
+    <<: *alertmanager
+
+  # ===== 1 Grafana: luat nam trong database, tao bang setup-grafana.sh =====
+  grafana:
+    image: grafana/grafana-oss:12.1.1
+    ports:
+      - "127.0.0.1:13001:3000"
+    environment:
+      # Chi dung admin/admin cho lab
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - grafana-data:/var/lib/grafana
+
+  # ===== Noi nhan canh bao, thay cho Slack/Telegram =====
+  receiver:
+    image: python:3.13-alpine
+    command: ['python', '-u', '/app/receiver.py']
+    volumes:
+      - ./receiver:/app:ro
+
+volumes:
+  grafana-data:
