@@ -1158,6 +1158,38 @@ Nhận xét:
 Trong S2, máy chạy lab vào chế độ ngủ từ 12:27:33 đến 12:30:36. Các thông báo của S2 trong bảng được gửi
 **trước** lúc đó. Nhật ký Windows không ghi nhận lần ngủ nào trong S3-S5.
 
+### Tự tay kiểm chứng: chỉ Grafana cảnh báo và có thêm Alertmanager
+
+Các bước sau được thực hiện **thủ công trong PowerShell**, vẫn dùng lab trên. Grafana luôn cần Prometheus để lấy số liệu.
+Khác biệt là bên nào **kiểm tra luật và gửi cảnh báo**:
+
+- **A1, A2:** tắt cả 2 Alertmanager nên **chỉ Grafana gửi được cảnh báo**.
+- **B1, B2:** bật lại 2 Alertmanager trước khi thử. Luật của Grafana vẫn được giữ để so sánh.
+
+![Các thông báo nhận được khi thử thủ công](docs/images/bai5-thu-cong-canh-bao.png)
+
+Ảnh chụp các thông báo mà receiver nhận được, **không có các lệnh tắt/bật**. Thời điểm tắt/bật trong bảng lấy từ
+`docker events`. Tất cả đều là giờ UTC.
+
+| Bước | Thao tác | Thông báo lỗi nhận được |
+|---|---|---|
+| **A1.** Grafana đang chạy | 13:04:07 tắt `app-server-1` | `grafana` báo `ServerDown` lúc 13:04:35 |
+| **A2.** Grafana sập trước, server sập sau | 13:06:30 tắt Grafana<br/>**13:06:39 tắt `app-server-1`**<br/>13:10:03 bật `app-server-1`<br/>13:10:47 bật Grafana | **Không có thông báo nào** |
+| **B1.** Giống A2, có thêm Alertmanager | 13:13:03 tắt Grafana<br/>**13:13:10 tắt `app-server-1`** | `alertmanager` báo `ServerDown` và `GrafanaDown` lúc 13:13:32 |
+| **B2.** Grafana đang chạy, mất `alertmanager-1` | 13:15:19 tắt `alertmanager-1`<br/>**13:15:25 tắt `app-server-1`** | `alertmanager` báo `ServerDown` lúc 13:15:47<br/>`grafana` báo `ServerDown` lúc 13:16:00 |
+
+- **A2 cho thấy SPOF:** trong ảnh, giữa 13:06:05 và 13:13:32 **không có dòng nào**, dù server đã tắt **3 phút 24 giây**.
+  Grafana được bật lại 44 giây sau khi server chạy lại. Hơn 2 phút sau đó (đến khi bị tắt để thử B1),
+  Grafana vẫn không gửi thông báo nào về sự cố này.
+- **B1:** cũng tắt Grafana rồi tắt server, nhưng Alertmanager báo `ServerDown` sau khoảng 22 giây
+  và báo cả việc Grafana sập.
+- **B2:** khi đó chỉ còn `alertmanager-2` chạy, nên thông báo của Alertmanager là do node này gửi.
+  Grafana gửi thêm một thông báo vì hai hệ thống **không chống trùng cho nhau**.
+- Các sự cố ở A1, B1 và B2 đều có thông báo `resolved` sau khi khôi phục, như trong ảnh.
+
+Mỗi bước chỉ thử **1 lần** và chu kỳ kiểm tra luật của hai bên khác nhau, nên kết quả này **không chứng minh bên nào nhanh hơn**.
+Điều cần so sánh là **có nhận được cảnh báo hay không** khi Grafana sập.
+
 ### IaC và rollback
 
 **Grafana:** đổi `for` từ `10s` thành `10m` qua API, không qua file trong Git:
